@@ -6,10 +6,17 @@
 """
 import json
 import os
-import re
 import subprocess
 import sys
 import time
+
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
 
 import harness_lib as lib
 import hooks_manifest as manifest
@@ -77,6 +84,21 @@ def check_claude(r):
             r.bad("낡은 등록 %s %s — python3 register_hooks.py 로 정리" % (key[0], os.path.basename(key[1])))
 
 
+def codex_commands(entries, matcher):
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("matcher") != matcher:
+            continue
+        handlers = entry.get("hooks")
+        if isinstance(handlers, list):
+            for handler in handlers:
+                if isinstance(handler, dict) and handler.get("type") == "command":
+                    command = handler.get("command")
+                    if isinstance(command, str):
+                        yield command
+
+
 def check_codex(r):
     print("[codex hooks] %s" % CODEX_CONFIG)
     try:
@@ -88,17 +110,30 @@ def check_codex(r):
     if "# BEGIN workspace-harness" not in text:
         r.bad("관리 블록 없음 — python3 register_codex.py")
         return
+    if tomllib is None:
+        r.bad("Codex 훅 진단에는 Python 3.11 이상 또는 tomli가 필요합니다.")
+        return
+    try:
+        hooks = tomllib.loads(text).get("hooks", {})
+    except ValueError:
+        r.bad("config.toml의 TOML 구문을 확인하세요.")
+        return
+    if not isinstance(hooks, dict):
+        r.bad("config.toml의 [hooks] 테이블을 확인하세요.")
+        return
     for spec in manifest.codex_hooks():
+        event = spec["event"]
+        commands = set(codex_commands(hooks.get(event), spec.get("codex_matcher")))
         command = manifest.codex_command(spec["script"])
-        if command in text:
-            r.ok("%s %s (rev 일치)" % (spec["event"], spec["script"]))
+        if command in commands:
+            r.ok("%s %s (rev 일치)" % (event, spec["script"]))
         else:
-            stale = re.search(r"%s --harness-rev=([0-9a-f]+)" % re.escape(manifest.script_path(spec["script"])), text)
-            if stale:
-                r.bad("%s %s rev 불일치(등록 %s) — python3 register_codex.py 후 Codex에서 재승인" % (
-                    spec["event"], spec["script"], stale.group(1)))
+            prefix = command.partition("--harness-rev=")[0]
+            if any(candidate.startswith(prefix) for candidate in commands):
+                r.bad("%s %s rev 불일치 — python3 register_codex.py 후 Codex에서 재승인" % (
+                    event, spec["script"]))
             else:
-                r.bad("%s %s 미등록 — python3 register_codex.py" % (spec["event"], spec["script"]))
+                r.bad("%s %s 미등록 또는 matcher 불일치 — python3 register_codex.py" % (event, spec["script"]))
     if not sync_context.is_synced(sync_context.CODEX_GLOBAL):
         r.bad("~/.codex/AGENTS.md 가 원본과 다름 — python3 sync_context.py")
     else:
@@ -147,6 +182,7 @@ def check_hooks_run(r):
 def check_context(r):
     print("[repo registry & context] %s" % repos.REGISTRY)
     registry = repos.load()
+    reported_worktrees = set()
     if not registry:
         r.warn("repos.json 없음 — 레포 표·볼트 매핑 비활성")
     for repo in registry:
@@ -154,6 +190,15 @@ def check_context(r):
         if not os.path.isdir(root):
             r.bad("%s 경로 없음: %s" % (repo["name"], repo["path"]))
             continue
+        listing = repos.git(root, "worktree", "list", "--porcelain", "-z")
+        for entry in listing.split("\0\0"):
+            fields = entry.split("\0")
+            if fields[0].startswith("worktree ") and any(
+                    field.partition(" ")[0] == "prunable" for field in fields[1:]):
+                path = fields[0][len("worktree "):]
+                if path not in reported_worktrees:
+                    r.warn("Git 워크트리 정리 후보: %s" % path)
+                    reported_worktrees.add(path)
         doc = repo_map.deep_context_path(root)
         if os.path.exists(doc):
             warning = repo_map.staleness_warning(root, doc)

@@ -2,8 +2,10 @@ import copy
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
+import doctor
 import hooks_manifest as manifest
 import register_codex
 import register_hooks
@@ -44,6 +46,24 @@ class ManifestTest(unittest.TestCase):
 
 
 class CodexRegistrationTest(unittest.TestCase):
+    @unittest.skipUnless(doctor.tomllib, "Codex 진단에 TOML 파서 필요")
+    def test_doctor_scopes_commands_to_event_and_matcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            for original, replacement, missing in [
+                ("Stop = [", "UnusedEvent = [", ["Stop session_handoff.py", "Stop verify_gate.py"]),
+                ("PreCompact = [", "UnusedEvent = [", ["PreCompact session_handoff.py"]),
+                ('matcher = "^Bash$"', 'matcher = "^Wrong$"', ["PreToolUse verify_gate.py"]),
+                ("", "", []),
+            ]:
+                with self.subTest(original=original):
+                    path.write_text(register_codex.BLOCK.replace(original, replacement))
+                    report = mock.Mock()
+                    with mock.patch.object(doctor, "CODEX_CONFIG", path), \
+                            mock.patch.object(sync_context, "is_synced", return_value=True), mock.patch("builtins.print"):
+                        doctor.check_codex(report)
+                    self.assertEqual([call.args[0].split(" 미등록")[0] for call in report.bad.call_args_list], missing)
+
     def test_remove_managed_block_preserves_other_config(self):
         text = "model = \"x\"\n\n%s\n[hooks]\n%s\n\n[projects.x]\ntrust_level = \"trusted\"\n" % (
             register_codex.BEGIN, register_codex.END)

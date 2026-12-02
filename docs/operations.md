@@ -186,6 +186,8 @@ Slack는 plain_text 블록, Discord는 allowed_mentions=[]로 멘션을 막는�
 
 ### Mac mini 봇 감시
 
+정기 작업을 한 호스트에서만 실행하는 설치에서는 `context/local/ops-runner`에 담당 호스트 이름을 한 줄로 둔다(예: `Mac-mini`). 다른 호스트의 `ops_report.py report`는 Discord 상태판으로 안내한다. 파일이 없으면 기존처럼 로컬 원장을 표시한다. 이 설정은 크론 스케줄을 변경하지 않는다.
+
 Mac mini에서만 `mac_bot_monitor.py`를 15분마다 실행한다. Python과 저장소 경로를
 Mac mini에 맞춰 등록한다. 새 환경에서는 서버와 Mac mini 모두 코드 반영 후 스케줄을 등록해야 한다.
 

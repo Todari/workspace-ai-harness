@@ -5,8 +5,10 @@
 같은 경로에서 열리는 다음 세션(Claude·Codex)의 SessionStart가 그 노트를 주입한다.
 
 CLI:
+  session_handoff.py target CHECKOUT|--clear [--session S]  # 현재 세션의 인계 대상 지정·해제
   session_handoff.py write [--cwd C] [--session S] [--client claude|codex] [--file F]  # 기본 stdin
   session_handoff.py show [--cwd C] [--note ID]
+  session_handoff.py preview [--cwd C]  # 현재 체크아웃의 최신 인계, JSON 또는 null
   session_handoff.py done [--cwd C] --note ID  # 인계 완료·폐기
   session_handoff.py list
 훅 입력(JSON)이 stdin으로 오면 훅 모드로 동작한다.
@@ -26,6 +28,7 @@ import uuid
 
 import context_watch
 import harness_lib as lib
+from repos import git
 
 HANDOFF_DIR = os.path.join(lib.CACHE_DIR, "session-handoff")
 HANDOFF_TTL_SECONDS = 72 * 3600
@@ -85,6 +88,20 @@ def _notes(cwd=None):
     return sorted(notes, key=lambda note: note[1]["written_at"], reverse=True)
 
 
+def target_file(session_id):
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    return Path(HANDOFF_DIR) / (digest + ".target")
+
+
+def handoff_cwd(session_id, fallback):
+    if session_id:
+        try:
+            return json.loads(target_file(session_id).read_text())["cwd"]
+        except FileNotFoundError:
+            pass
+    return fallback
+
+
 def _current(meta):
     return time.time() - float(meta["written_at"]) <= HANDOFF_TTL_SECONDS
 
@@ -101,6 +118,23 @@ def _remove(path, legacy):
     path.unlink()
     if legacy:
         path.with_suffix(".md").unlink(missing_ok=True)
+
+
+def preview(cwd):
+    cwd = os.path.realpath(cwd)
+    if not lib.in_workspace(cwd) or not os.path.isdir(cwd):
+        return None
+    root = git(cwd, "rev-parse", "--show-toplevel")
+    # Git 밖의 workspace 인계는 정확히 그 디렉터리에서만 보여준다.
+    for body, meta, _, _ in _notes(None if root else cwd):
+        folder = meta.get("cwd")
+        if not isinstance(folder, str) or not _current(meta):
+            continue
+        if root and folder != root and (
+                not folder.startswith(root + os.sep) or git(folder, "rev-parse", "--show-toplevel") != root):
+            continue
+        return {"cwd": folder, "written_at": meta["written_at"], "body": body}
+    return None
 
 
 def write(cwd, body, session_id="", client="claude", auto=False):
@@ -227,6 +261,7 @@ def handle(data, now=None):
     session_id = data.get("session_id") or data.get("thread_id") or data.get("conversation_id")
     if not session_id:
         return None
+    cwd = handoff_cwd(session_id, cwd)
     if event == "SessionStart":
         if data.get("source", "") not in INJECT_SOURCES:
             return None
@@ -267,7 +302,7 @@ def pre_compact(data, cwd, session_id):
     if not path:
         path = context_watch.find_codex_transcript(session_id)
     client = "codex" if context_watch.is_codex_transcript(path) else "claude"
-    body = handoff_extract.build_note(path, cwd, client)
+    body = handoff_extract.build_note(path, cwd, client, transcript_cwd=data.get("cwd"))
     if not body:
         return None
     write(cwd, body, session_id, client, auto=True)
@@ -286,13 +321,21 @@ def cli_main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("write")
-    w.add_argument("--cwd", default=os.getcwd())
-    w.add_argument("--session", default="")
+    w.add_argument("--cwd")
+    default_session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", "")
+    w.add_argument("--session", default=default_session)
     w.add_argument("--client", default="claude")
     w.add_argument("--file")
+    target = sub.add_parser("target")
+    destination = target.add_mutually_exclusive_group(required=True)
+    destination.add_argument("checkout", nargs="?")
+    destination.add_argument("--clear", action="store_true")
+    target.add_argument("--session", default=default_session)
     s = sub.add_parser("show")
     s.add_argument("--cwd", default=os.getcwd())
     s.add_argument("--note")
+    p = sub.add_parser("preview")
+    p.add_argument("--cwd", default=os.getcwd())
     d = sub.add_parser("done")
     d.add_argument("--cwd", default=os.getcwd())
     d.add_argument("--note", required=True)
@@ -300,11 +343,28 @@ def cli_main(argv):
     args = parser.parse_args(argv)
     if args.cmd == "write":
         body = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
-        path = write(args.cwd, body, args.session, args.client)
+        cwd = args.cwd or handoff_cwd(args.session, os.getcwd())
+        path = write(cwd, body, args.session, args.client)
         gaps = missing_sections(body)
         print("saved:", path)
         if gaps:
             print("경고: 빠진 절 -", ", ".join(gaps))
+    elif args.cmd == "target":
+        if not args.session:
+            parser.error("인계 대상 지정에는 --session <현재 세션 ID>가 필요합니다.")
+        if args.clear:
+            with locked_notes():
+                target_file(args.session).unlink(missing_ok=True)
+            print("인계 대상 지정을 해제했습니다.")
+            return
+        checkout = os.path.realpath(args.checkout)
+        if not lib.in_workspace(checkout) or not os.path.exists(os.path.join(checkout, ".git")):
+            parser.error("workspace 안의 Git 체크아웃 루트를 지정하세요.")
+        with locked_notes():
+            _store(target_file(args.session), {"cwd": checkout})
+        print("인계 대상:", checkout)
+    elif args.cmd == "preview":
+        print(json.dumps(preview(args.cwd), ensure_ascii=False))
     elif args.cmd == "show":
         body, meta = load(args.cwd, note_id=args.note)
         print(inject_text(body, meta) if body else "인계 노트 없음")

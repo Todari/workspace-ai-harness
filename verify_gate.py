@@ -267,16 +267,9 @@ def suggest_verify_commands(root):
     if not root:
         return []
     real = os.path.realpath(root)
-    try:
-        known = repos.load()
-    except Exception:
-        known = []
-    for repo in known if isinstance(known, list) else known.get("repos", []):
-        if not isinstance(repo, dict):
-            continue
-        if os.path.realpath(repos.abs_path(repo)) == real and repo.get("verify"):
-            verify = repo["verify"]
-            return list(verify) if isinstance(verify, list) else [str(verify)]
+    configured = repos.configured_verify(real)
+    if configured:
+        return configured
     cmds = []
     pkg_path = os.path.join(real, "package.json")
     if os.path.exists(pkg_path):

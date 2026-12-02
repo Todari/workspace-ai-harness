@@ -14,6 +14,7 @@ import subprocess
 import time
 
 import harness_lib as lib
+import repos
 
 TREE_EXCLUDES = {"node_modules", ".next", "dist", "build", ".turbo",
                  "coverage", ".vercel", "out", ".idea"}
@@ -96,6 +97,7 @@ def repo_fingerprint(root):
         git(root, "status", "--short", "--branch"),
     ]
     metadata = [
+        repos.REGISTRY,
         os.path.join(root, "package.json"),
         os.path.join(root, "AGENTS.md"),
         os.path.join(root, "CLAUDE.md"),
@@ -160,6 +162,9 @@ VERIFY_SCRIPT_NAMES = ("typecheck", "type-check", "tsc", "lint", "test", "build"
 
 def verify_lines(root, pkg):
     """계약 작성용 검증 명령 후보 한 줄. 레포를 읽지 않는 Claude가 verification_commands를 추측하지 않게 한다."""
+    configured = repos.configured_verify(root)
+    if configured:
+        return ["- 레포 지정 검증: " + ", ".join("`%s`" % c for c in configured)]
     commands = []
     pm = detect_package_manager(root) or "npm"
     runner = pm if pm != "npm" else "npm run"
@@ -226,7 +231,7 @@ DEEP_PRIORITY_RE = re.compile(
 
 
 def deep_context_path(root):
-    return os.path.join(CONTEXT_DIR, os.path.basename(root) + ".md")
+    return os.path.join(CONTEXT_DIR, os.path.basename(repos.project_root(root)) + ".md")
 
 
 def deep_context(root):
@@ -321,7 +326,7 @@ def pointer_lines(root):
 def build_map(root):
     pkg = read_json(os.path.join(root, "package.json"))
     lean = has_instruction_file(root)
-    parts = ["## repo-map: %s (%s)" % (os.path.basename(root), root), ""]
+    parts = ["## repo-map: %s (%s)" % (os.path.basename(repos.project_root(root)), root), ""]
     parts += stack_lines(root, pkg)
     parts += pointer_lines(root)
     parts += scripts_lines(root, pkg, limit=6 if lean else 12)

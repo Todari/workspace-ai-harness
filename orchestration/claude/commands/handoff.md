@@ -10,7 +10,7 @@ argument-hint: [보충 메모]
 1. 대화에서 확인된 사실만으로 아래 절을 채운다. 추측·계획 문서는 넣지 않는다.
    `## 목표` `## 결정`(이유 포함) `## 진행`(완료·미완료) `## 검증 상태`(실행한 검증과 결과, 못 돌린 것)
    `## 다음 할 일`(명령·파일 경로까지) `## 주의`(함정·미커밋 변경·비밀 취급)
-2. heredoc으로 저장한다. `--cwd`는 현재 작업 경로, `--session`은 이 세션 id다.
-   `python3 ~/.claude/hooks/workspace-harness/session_handoff.py write --cwd <cwd> --session <id> <<'EOF'`
+2. heredoc으로 저장한다. 이 세션에 지정된 인계 대상이 있으면 그 워크트리를 사용한다. 다른 경로에 저장할 때만 `--cwd <절대경로>`를 지정한다.
+   `python3 ~/.claude/hooks/workspace-harness/session_handoff.py write --session <현재 세션 ID> <<'EOF'`
 3. 메모리·볼트에 남길 결정이 있으면 남긴다.
 4. 사용자에게 같은 경로에서 새 세션을 열면 노트가 자동 주입된다고 한 줄로 알린다.

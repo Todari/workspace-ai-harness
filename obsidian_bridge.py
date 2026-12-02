@@ -3,7 +3,6 @@
 import os
 import re
 import signal
-import subprocess
 
 import harness_lib as lib
 import repos
@@ -12,14 +11,8 @@ VAULT = lib.VAULT_ROOT
 
 
 def repo_basename(cwd):
-    try:
-        proc = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5)
-        root = proc.stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        root = ""
-    return os.path.basename(root) if root else ""
+    root = repos.git(cwd, "rev-parse", "--show-toplevel")
+    return os.path.basename(repos.project_root(root)) if root else ""
 
 
 def note_path_for(base):

@@ -148,8 +148,9 @@ def git_status(cwd):
     return proc.stdout.splitlines() if proc.returncode == 0 else None
 
 
-def build_note(transcript_path, cwd, client="claude"):
-    ex = from_codex(transcript_path, cwd) if client == "codex" else from_claude(transcript_path, cwd)
+def build_note(transcript_path, cwd, client="claude", *, transcript_cwd=None):
+    extract = from_codex if client == "codex" else from_claude
+    ex = extract(transcript_path, transcript_cwd or cwd)
     if not ex.prompts and not ex.files:
         return ""
     first, recent = (ex.prompts[0], ex.prompts[-MAX_PROMPTS:]) if ex.prompts else ("", [])

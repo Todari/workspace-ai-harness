@@ -58,6 +58,24 @@ class OperationsTest(unittest.TestCase):
         row = next(r for r in ops.job_health(self.db, time.time() + 40*3600) if r['job'] == 'inbox-sweep')
         self.assertEqual(row['status'], 'stale')
 
+    def test_report_only_diagnoses_the_configured_runner(self):
+        config = self.db.parent / 'ops-runner'
+        config.write_text('Mac-mini\n')
+        ops.run_job('vault-sync', [sys.executable, '-c', 'exit(7)'], db=self.db)
+        with mock.patch.object(ops, 'RUNNER_FILE', config), \
+                mock.patch.object(ops.stats, 'collect_report', return_value={'days': 1}), \
+                mock.patch.object(ops.socket, 'gethostname') as hostname:
+            hostname.return_value = 'MacBook-Pro.local'
+            report = ops.build_report(db=self.db)
+            self.assertEqual((report['remote_runner'], report['jobs']), ('Mac-mini', []))
+            self.assertIn('Discord 상태판', ops.markdown(report))
+            self.assertNotIn('--dry-run', ops.markdown(report))
+            hostname.return_value = 'mac-MINI.local'
+            self.assertIn('vault-sync | failed | 7', ops.markdown(ops.build_report(db=self.db)))
+            config.unlink()
+            hostname.return_value = 'other-host'
+            self.assertIn('vault-sync | failed | 7', ops.markdown(ops.build_report(db=self.db)))
+
     def test_host_job_health_identifies_the_local_ledger(self):
         with mock.patch.object(ops.socket, 'gethostname', return_value='fixture-mini'):
             report = ops.host_job_health(self.db)

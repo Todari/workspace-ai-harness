@@ -79,6 +79,26 @@ def worktree_commits(path, days):
                "--format=%H%x09%s", *heads, "--").splitlines()
 
 
+def project_root(root):
+    """공유할 프로젝트 문맥의 루트. 실제 파일·검증 상태는 호출자의 체크아웃에 둔다."""
+    root = os.path.realpath(root)
+    if os.path.isfile(os.path.join(root, ".git")):
+        first = git(root, "worktree", "list", "--porcelain", "-z").split("\0\0", 1)[0]
+        fields = first.split("\0")
+        if fields[0].startswith("worktree ") and "bare" not in fields:
+            return os.path.realpath(fields[0][len("worktree "):])
+    return root
+
+
+def configured_verify(root):
+    project = project_root(root)
+    for repo in load():
+        if os.path.realpath(abs_path(repo)) == project and repo.get("verify"):
+            verify = repo["verify"]
+            return list(verify) if isinstance(verify, list) else [str(verify)]
+    return []
+
+
 def scan_git_dirs():
     """workspace 바로 아래·projects·linkive의 git 레포 (realpath → 상대 경로)."""
     found = {}

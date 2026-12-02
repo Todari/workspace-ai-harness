@@ -25,7 +25,7 @@ Claude Code와 Codex가 같은 작업 공간에서 공통 프로젝트 컨텍스
 
 ### 실행 환경
 
-- Python 3.8 이상
+- Python 3.8 이상. Codex 훅 등록 진단에는 Python 3.11 이상 또는 `tomli`가 필요합니다.
 - Claude Code 2.1.251 이상(현재 훅 응답 형식) 또는 Codex 0.151 이상
 - Git
 - 선택 사항: Obsidian 볼트와 iCloud Drive 전체 디스크 접근 권한

@@ -1,11 +1,14 @@
+import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
 import harness_lib as lib
+import handoff_extract
 import session_handoff as sh
 
 CWD = os.path.join(lib.WORKSPACE_ROOT, "projects", "todari")
@@ -75,6 +78,61 @@ class Handoff(unittest.TestCase):
             self.assertEqual(sh.load(CWD), (None, {}))
         self.assertTrue(sh.done(CWD, Path(path).stem))
         self.assertFalse(sh.done(CWD, Path(path).stem))
+
+    def test_preview_selects_only_latest_note_in_focused_checkout(self):
+        base = Path(self.tmp).resolve()
+        repo, linked = base / "main", base / "연결 체크아웃"
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@local",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "initial", "--allow-empty"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", linked], check=True)
+        sub = linked / "apps" / "api"
+        sub.mkdir(parents=True)
+        nested = linked / "nested"
+        subprocess.run(["git", "init", "-q", nested], check=True)
+        with mock.patch.object(lib, "WORKSPACE_ROOT", str(base)):
+            for folder in (repo, linked, sub, nested, base):
+                sh.write(str(folder), folder.name)
+            self.assertEqual(sh.preview(linked)["cwd"], str(sub))
+            self.assertEqual(sh.preview(sub.parent)["body"].strip(), sub.name)
+            self.assertEqual(sh.preview(repo)["cwd"], str(repo))
+            self.assertEqual(sh.preview(base)["cwd"], str(base))
+            self.assertEqual(sh.load(str(sub))[1]["consumed_by"], [])
+            with mock.patch.object(sh.time, "time", return_value=sh.time.time() + sh.HANDOFF_TTL_SECONDS + 1):
+                self.assertIsNone(sh.preview(linked))
+
+    def test_move_primary_work_to_another_checkout(self):
+        start = str(Path(self.tmp).resolve())
+        target = os.path.join(start, "linked checkout")
+        os.mkdir(target)
+        Path(target, ".git").write_text("gitdir: fixture")
+        data = {"cwd": start, "thread_id": "moving"}
+        transcript = Path(start, "fixture.jsonl")
+        transcript.write_text(json.dumps({"type": "user", "message": {"content": "작업 계속"}}))
+        with mock.patch.object(lib, "WORKSPACE_ROOT", start), \
+                mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "moving", "CLAUDE_CODE_SESSION_ID": ""}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            sh.cli_main(["target", target])
+            with mock.patch.object(handoff_extract, "git_status", return_value=[]) as status:
+                sh.handle(dict(data, hook_event_name="PreCompact", transcript_path=str(transcript)))
+            status.assert_called_once_with(target)
+            self.assertIn("작업 계속", sh.load(target)[0])
+            self.assertIsNone(sh.load(start)[0])
+            with mock.patch.object(sh, "stop_reason", return_value=("codex", 200000, "fixture")):
+                self.assertIn(target, sh.handle(dict(data, hook_event_name="Stop"))["reason"])
+            with mock.patch("sys.stdin", io.StringIO("수동 인계")):
+                sh.cli_main(["write", "--client", "codex"])
+            other = {"thread_id": "other", "hook_event_name": "SessionStart"}
+            self.assertIsNone(sh.handle(dict(other, cwd=start)))
+            self.assertIn("수동 인계", sh.handle(dict(other, cwd=target)))
+            with mock.patch("sys.stdin", io.StringIO("원래 경로")):
+                sh.cli_main(["write", "--cwd", start])
+            self.assertEqual(sh.load(start)[0].strip(), "원래 경로")
+            with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+                sh.cli_main(["target", str(Path(start).parent)])
+            self.assertEqual(sh.handoff_cwd("moving", start), target)
+            sh.cli_main(["target", "--clear"])
+            self.assertEqual(sh.handoff_cwd("moving", start), start)
 
     def test_concurrent_notes_and_stale_done(self):
         old_path = sh.write(CWD, "manual a", session_id="a")

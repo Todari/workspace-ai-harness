@@ -27,6 +27,7 @@ import harness_lib as lib
 import stats
 
 DB = Path(lib.CACHE_DIR) / 'operations.sqlite3'
+RUNNER_FILE = Path(__file__).parent / 'context/local/ops-runner'
 # Tolerances include ordinary sleep; missing history is unknown, not healthy.
 JOB_MAX_AGE = {'inbox-sweep': 36 * 3600, 'weekly-review': 8 * 86400,
                'vault-sync': 24 * 3600, 'vault-push': 36 * 3600,
@@ -217,8 +218,16 @@ def job_health(db=DB, now=None):
 
 
 def build_report(days=1, db=DB):
-    return {'schema_version': 1, 'generated_at': utcnow(),
-            'metrics': stats.collect_report(days, include_claude=False), **host_job_health(db)}
+    hostname = socket.gethostname()
+    try:
+        runner = RUNNER_FILE.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        runner = ''
+    report = {'schema_version': 1, 'generated_at': utcnow(), 'hostname': hostname,
+              'metrics': stats.collect_report(days, include_claude=False)}
+    if runner and runner.partition('.')[0].casefold() != hostname.partition('.')[0].casefold():
+        return {**report, 'remote_runner': runner, 'jobs': []}
+    return {**report, **host_job_health(db)}
 
 
 def host_job_health(db=DB):
@@ -234,9 +243,12 @@ def markdown(report):
     lines = ['# 워크스페이스 운영 리포트', '', report['generated_at'], '',
              '- 로컬 실행 호스트: ' + report.get('hostname', 'unknown'),
              '- 집계 기간: 최근 %g일' % m['days'],
-             '- Claude 전체 사용량: 생략 (`stats.py --include-claude`로 별도 조회)',
-             '', '| 자동화 | 상태 | 종료 코드 | 최근 실행(UTC) | 마지막 성공(UTC) |',
-             '|---|---|---|---|---|']
+             '- Claude 전체 사용량: 생략 (`stats.py --include-claude`로 별도 조회)']
+    if runner := report.get('remote_runner'):
+        lines.extend(['', f'정기 작업은 {runner}에서 실행합니다. 최근 결과는 Discord 상태판의 {runner} 항목에서 확인하세요.'])
+        return '\n'.join(lines) + '\n'
+    lines.extend(['', '| 자동화 | 상태 | 종료 코드 | 최근 실행(UTC) | 마지막 성공(UTC) |',
+                  '|---|---|---|---|---|'])
     for row in report['jobs']:
         success = row.get('last_success')
         stamp = dt.datetime.fromtimestamp(success, dt.timezone.utc).isoformat(timespec='minutes') if success else '기록 없음'

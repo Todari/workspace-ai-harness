@@ -3,9 +3,16 @@ import os
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+import doctor
 import harness_lib as lib
+import obsidian_bridge
+import repo_map
 import repos
+import session_handoff
+import verify_gate
 
 SAMPLE = [
     {"name": "todari", "path": "projects/todari", "rule": "main 직접 푸시 가능",
@@ -19,6 +26,32 @@ SAMPLE = [
 
 
 class RegistryTest(unittest.TestCase):
+    def test_herdr_worktrees_share_context_and_keep_checkout_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            main = ws / "linkive" / "forcletter"
+            main.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(main)], check=True)
+            subprocess.run(["git", "-C", str(main), "-c", "user.name=test", "-c", "user.email=t@t",
+                            "commit", "-q", "--allow-empty", "-m", "fixture"], check=True)
+            trees = [ws / ".worktrees" / "forcletter" / slug for slug in ("branch", "other")]
+            config = dict(SAMPLE[1], verify=["make check"])
+            with mock.patch.object(lib, "WORKSPACE_ROOT", str(ws)), \
+                    mock.patch.object(repos, "load", return_value=[config]):
+                for checkout in trees:
+                    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "--detach",
+                                    str(checkout)], check=True)
+                    (checkout / "src").mkdir()
+                    base = obsidian_bridge.repo_basename(str(checkout / "src"))
+                    self.assertEqual(obsidian_bridge.note_path_for(base), config["vault_note"])
+                    self.assertEqual(repo_map.deep_context_path(checkout), repo_map.deep_context_path(main))
+                    self.assertEqual(verify_gate.suggest_verify_commands(checkout), ["make check"])
+                    self.assertIn("make check", repo_map.verify_lines(checkout, {})[0])
+                    self.assertEqual(verify_gate.repo_root_of(checkout / "src"), str(checkout))
+                left, right = map(str, trees)
+                self.assertNotEqual(repo_map.cache_path(left), repo_map.cache_path(right))
+                self.assertNotEqual(session_handoff.key_for(left), session_handoff.key_for(right))
+
     def test_load_from_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "repos.json")
@@ -26,6 +59,19 @@ class RegistryTest(unittest.TestCase):
                 json.dump({"repos": SAMPLE + [{"name": "broken"}]}, f)
             loaded = repos.load(path)
         self.assertEqual([r["name"] for r in loaded], ["todari", "포크레터", "이정표", "jujinmo"])
+
+    def test_doctor_reports_only_prunable_worktrees_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = {"name": "fixture", "path": root}
+            listing = ("worktree live\0branch refs/heads/prunable\0\0"
+                       "worktree parked\0locked prunable\0\0"
+                       "worktree gone path\0prunable gitdir file points to non-existent location\0\0")
+            report = mock.Mock()
+            with mock.patch.object(repos, "load", return_value=[config, config]), \
+                    mock.patch.object(repos, "git", return_value=listing), \
+                    mock.patch.object(repos, "active", return_value=[]), mock.patch("builtins.print"):
+                doctor.check_context(report)
+            report.warn.assert_called_once_with("Git 워크트리 정리 후보: gone path")
 
     def test_missing_file_is_empty(self):
         self.assertEqual(repos.load("/nonexistent/repos.json"), [])
