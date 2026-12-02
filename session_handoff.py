@@ -339,7 +339,8 @@ def cli_main(argv):
     d = sub.add_parser("done")
     d.add_argument("--cwd", default=os.getcwd())
     d.add_argument("--note", required=True)
-    sub.add_parser("list")
+    ls = sub.add_parser("list")
+    ls.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.cmd == "write":
         body = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
@@ -371,6 +372,12 @@ def cli_main(argv):
     elif args.cmd == "done":
         print("removed" if done(args.cwd, args.note) else "인계 노트 없음")
     elif args.cmd == "list":
+        if args.json:
+            print(json.dumps([{"note_id": meta["note_id"], "cwd": meta["cwd"],
+                               "written_at": meta["written_at"], "body": body}
+                              for body, meta, _, _ in _notes() if _current(meta)],
+                             ensure_ascii=False))
+            return
         for _, meta, _, _ in _notes():
             if not _current(meta):
                 continue

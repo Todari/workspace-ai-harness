@@ -232,6 +232,15 @@ class Handoff(unittest.TestCase):
         self.assertEqual(meta["client"], "codex")
         self.assertTrue(meta["auto"])
 
+    def test_list_json_returns_current_notes_with_body(self):
+        sh.write(CWD, "## 목표\n목록 테스트", session_id="s-list")
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            sh.cli_main(["list", "--json"])
+        notes = json.loads(out.getvalue())
+        self.assertEqual([n["cwd"] for n in notes], [os.path.realpath(CWD)])
+        self.assertIn("목록 테스트", notes[0]["body"])
+
     def test_missing_sections(self):
         self.assertEqual(sh.missing_sections("## 목표\n## 결정\n## 진행\n## 검증 상태\n## 다음 할 일\n## 주의"), [])
         self.assertIn("주의", sh.missing_sections("## 목표"))
